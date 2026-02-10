@@ -149,45 +149,42 @@ graph TD
     E --> F
 ```
 
-### 3.2 For WP/Group/UC Leads: Submitting Access Request
+### 3.2 For WP/Group/UC Leads: Submitting Access Request to WeBuild GitHub Organization
+
+**Preferred Method:** Submit the request via this form: **https://forms.office.com/e/sQS05qXus3**
+
+*Alternatively, you can send an email to the GitHub Technical Coordinator.*
 
 #### 3.2.1 Access Request Template
-
-Send the following information to the Technical Coordinator:
 
 ```markdown
 Subject: GitHub Access Request - [Member Name]
 
 ## Member Information
-- Name: [Full Name]
-- GitHub Username: [@username]
-- Email: [work.email@organization.com]
-- Organization: [Partner Organization]
-- Work Package: [WP Number]
-- Group: [Group Name]
-- Role: [Developer/Researcher/etc.]
+- **Name**: [Full Name]
+- **GitHub Username**: [@username]
+- **Email**: [work.email@organization.com]
+- **Organization**: [Partner Organization]
+- **Work Package:** [e.g., WP4]
+- Group/UC: [e.g., Trust Infrastructure]
 
-## Access Requirements
-- Organization Access: Yes
+## Team Access Requirements
+**Note:** Team access presupposes that the team already exists. Check available teams at: https://github.com/orgs/webuild-consortium/teams
+
 - Teams: [e.g. @webuild-consortium/wp4-trust]
-- Repositories: [List specific repos if limited access]
-- Permission Level: [Read/Write/Admin]
-
-## Duration
-- Start Date: [YYYY-MM-DD]
-- End Date: [YYYY-MM-DD or "Ongoing"]
 
 ## Additional Notes
 [Any special requirements or context]
 
 ## Approvals
-- WP Lead: [Name] - Approved
-- Partner Organization: [Name] - Approved
+- WP/Group/UC Lead who has approved the request: [Name]
+
 ```
 
 #### 3.2.2 Approval Requirements
 
 Access requests require approval from:
+
 - WP/Group/UC Lead (submitter)
 - Partner organization representative
 - Technical Coordinator (final approval)
@@ -543,12 +540,14 @@ Key concepts to learn:
 #### 6.2.2 WEBUILD-Specific Resources
 
 **Recommended Reading:**
+
 1. Project overview and objectives
 2. WP/Group/UC specific documentation
 3. Repository README files
 4. Recent pull requests and issues
 
 **Recommended Activities:**
+
 - Attend weekly team meetings
 - Review recent pull requests
 - Explore codebase structure
@@ -563,6 +562,7 @@ Key concepts to learn:
 - Architecture diagrams
 
 **External Resources:**
+
 - [GitHub Documentation](https://docs.github.com)
 - [Git Documentation](https://git-scm.com/doc)
 - Language-specific documentation
@@ -578,6 +578,7 @@ Key concepts to learn:
 #### 7.1.1 Find a Good First Issue
 
 Look for issues labeled:
+
 - `good first issue` - Suitable for newcomers
 - `help wanted` - Extra attention needed
 - `documentation` - Documentation improvements
@@ -700,6 +701,7 @@ graph TD
 Technical Coordinator removes member via GitHub UI: Organization → People → Remove member
 
 Verification checklist:
+
 - [ ] Organization access removed
 - [ ] Team memberships removed
 - [ ] Repository access revoked
@@ -711,18 +713,21 @@ Verification checklist:
 ### Appendix A: Quick Start Checklist
 
 **Day 1:**
+
 - [ ] Create GitHub account
 - [ ] Enable 2FA
 - [ ] Complete profile
 - [ ] Provide info to WP/Group lead
 
 **Day 2-3:**
+
 - [ ] Accept organization invitation
 - [ ] Configure Git
 - [ ] Set up SSH keys
 - [ ] Clone first repository
 
 **Week 1:**
+
 - [ ] Read all documentation
 - [ ] Set up development environment
 - [ ] Meet buddy or mentor

@@ -133,9 +133,12 @@ Avoid creating repositories for small features, temporary experiments, duplicate
 
 ### 3.2 Repository Creation Request
 
+**Preferred Method:** Submit the request via this form: **<https://forms.office.com/e/et0GBcizSa>**
+
+*Alternatively, you can send an email to the Technical Coordinator.*
+
 #### 3.2.1 Request Template
 
-Submit to WP/Group lead:
 
 `````markdown
 ## Repository Creation Request
@@ -145,28 +148,28 @@ Submit to WP/Group lead:
 - **Purpose:** [Brief description]
 - **Type:** [Code/Documentation/Specification]
 - **Work Package:** [e.g., WP4]
-- **Group:** [e.g., Trust Infrastructure]
+- UC/Group: [e.g., Trust Infrastructure]
 
 ### Justification
 [Why this repository is needed and how it fits into the project]
 
-### Scope
-[What will be included, excluded, and key boundaries]
+### Repository Users
 
-### Team
-- **Owner:** [Group Lead Name]
-- **Maintainers:** [Names]
-- **Initial Contributors:** [Names]
+**Important:** Repository users must already be members of the Organization. If they are not, you must first submit a new member on-boarding request. See [onboarding procedures](https://github.com/webuild-consortium/webuild-github-policies/blob/main/docs/03-onboarding-procedures.md) for details.
 
-### Technical Details
-- **Primary Language:** [e.g., Python, TypeScript]
-- **Key Dependencies:** [Main dependencies]
-- **Integration Points:** [Other repos/services]
+- **Owner:** [the GitHub username of the repository owner]
+- Admins: [extra GitHub usernames of persons who will be granted admin role]
+- Initial Contributors: [extra GitHub usernames of persons with write access]
+
+### Team Access Requirements
+
+**Note:** Team access presupposes that the team already exists. Check available teams at: https://github.com/orgs/webuild-consortium/teams
+
+- Teams: [e.g. @webuild-consortium/wp4-trust]
 
 ### Approvals
-- [ ] Group Lead: [Name]
-- [ ] WP Lead: [Name]
-- [ ] Technical Coordinator: [Pending]
+- [ ] WP/Group/UC Lead who has approved the request: [Name]
+
 `````
 
 #### 3.2.2 Approval Process
