@@ -1,0 +1,47 @@
+name: Sync Form Invitations
+
+on:
+  schedule:
+    # Monday and Friday at 17:00 UTC (EOB CET/CEST)
+    - cron: '0 17 * * 1,5'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview only — no invitations will be sent'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  sync-invitations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: pip install -r .github/workflows/requirements.txt
+
+      - name: Sync form invitations
+        env:
+          EXCEL_DOWNLOAD_URL: ${{ vars.EXCEL_DOWNLOAD_URL }}
+          GH_ORG_ADMIN_TOKEN: ${{ secrets.GH_ORG_ADMIN_TOKEN }}
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python3 .github/workflows/sync_form_invitations.py --dry-run
+          else
+            python3 .github/workflows/sync_form_invitations.py
+          fi

@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Sync Microsoft Forms onboarding responses with GitHub org invitations.
+
+Downloads an Excel file of form responses (shared via OneDrive link),
+checks each GitHub username against the organization membership, and
+sends invitations to non-members.
+
+Usage:
+    python3 sync_form_invitations.py [--dry-run]
+
+Environment variables:
+    EXCEL_DOWNLOAD_URL   - Direct download URL for the shared Excel file
+    GH_ORG_ADMIN_TOKEN   - GitHub PAT with admin:org scope
+"""
+
+import argparse
+import logging
+import os
+import sys
+import tempfile
+import time
+
+import openpyxl
+import requests
+
+class ColorFormatter(logging.Formatter):
+    """Logging formatter with ANSI colors (disabled when not a TTY)."""
+
+    COLORS = {
+        logging.DEBUG: "\033[90m",     # gray
+        logging.INFO: "\033[36m",      # cyan
+        logging.WARNING: "\033[33m",   # yellow
+        logging.ERROR: "\033[31m",     # red
+        logging.CRITICAL: "\033[1;31m",  # bold red
+    }
+    RESET = "\033[0m"
+
+    def __init__(self, use_color=True):
+        super().__init__(fmt="[%(levelname)s] %(message)s")
+        self.use_color = use_color
+
+    def format(self, record):
+        if self.use_color:
+            color = self.COLORS.get(record.levelno, "")
+            record.levelname = f"{color}{record.levelname}{self.RESET}"
+        return super().format(record)
+
+
+handler = logging.StreamHandler()
+handler.setFormatter(ColorFormatter(use_color=sys.stderr.isatty()))
+logging.basicConfig(level=logging.INFO, handlers=[handler])
+logger = logging.getLogger(__name__)
+
+GITHUB_API = "https://api.github.com"
+GITHUB_ORG = "webuild-consortium"
+MAX_RETRIES = 3
+RETRY_BACKOFF = 2  # seconds, doubled each retry
+
+
+def github_request(method, path, token, json_body=None):
+    """Make an authenticated GitHub API request with retry logic."""
+    url = f"{GITHUB_API}{path}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    for attempt in range(MAX_RETRIES):
+        try:
+            resp = requests.request(method, url, headers=headers, json=json_body, timeout=30)
+            # Handle rate limiting
+            if resp.status_code == 403 and "rate limit" in resp.text.lower():
+                retry_after = int(resp.headers.get("Retry-After", RETRY_BACKOFF * (2 ** attempt)))
+                logger.warning("Rate limited, waiting %d seconds...", retry_after)
+                time.sleep(retry_after)
+                continue
+            return resp
+        except requests.RequestException as e:
+            if attempt < MAX_RETRIES - 1:
+                wait = RETRY_BACKOFF * (2 ** attempt)
+                logger.warning("Request failed (%s), retrying in %ds...", e, wait)
+                time.sleep(wait)
+            else:
+                raise
+    return resp
+
+
+def download_excel(url):
+    """Download Excel file from sharing URL, return path to temp file."""
+    logger.info("Downloading Excel file...")
+    resp = requests.get(url, timeout=60, allow_redirects=True)
+    resp.raise_for_status()
+    tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+    tmp.write(resp.content)
+    tmp.close()
+    logger.info("Downloaded %d bytes to %s", len(resp.content), tmp.name)
+    return tmp.name
+
+
+def find_columns(header_row):
+    """Auto-detect email and GitHub username columns from header row.
+
+    Returns (email_idx, github_idx) as 0-based indices, or raises if not found.
+    """
+    email_idx = None
+    github_idx = None
+    for idx, cell in enumerate(header_row):
+        val = str(cell).strip().lower() if cell else ""
+        # Prefer "email address" over bare "email" (avoid Forms metadata columns)
+        if "email address" in val:
+            email_idx = idx
+        elif "email" in val and email_idx is None:
+            email_idx = idx
+        if "github" in val and github_idx is None:
+            github_idx = idx
+    if github_idx is None:
+        raise ValueError(
+            f"Could not find a GitHub username column in headers: {header_row}. "
+            "Expected a column header containing 'github'."
+        )
+    if email_idx is None:
+        logger.warning("Could not find an email column — email-based fallback invitations will not work.")
+    return email_idx, github_idx
+
+
+def parse_responses(filepath):
+    """Parse Excel file and return list of (email, github_username) tuples."""
+    wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    wb.close()
+
+    if len(rows) < 2:
+        logger.info("Excel file has no data rows (only header or empty).")
+        return []
+
+    header = rows[0]
+    logger.info("Columns found: %s", [str(h) for h in header])
+    email_idx, github_idx = find_columns(header)
+    logger.info("Using column %d for email, column %d for GitHub username", email_idx or -1, github_idx)
+
+    responses = []
+    for row_num, row in enumerate(rows[1:], start=2):
+        github_user = str(row[github_idx]).strip() if github_idx < len(row) and row[github_idx] else ""
+        email = ""
+        if email_idx is not None and email_idx < len(row) and row[email_idx]:
+            email = str(row[email_idx]).strip()
+
+        # Clean up GitHub username — remove @ prefix and URL prefixes
+        if github_user.startswith("@"):
+            github_user = github_user[1:]
+        if "github.com/" in github_user:
+            github_user = github_user.split("github.com/")[-1].strip("/")
+
+        if not github_user:
+            logger.debug("Row %d: empty GitHub username, skipping.", row_num)
+            continue
+
+        responses.append((email, github_user))
+
+    return responses
+
+
+def validate_github_user(token, username):
+    """Check if a GitHub user exists. Returns user ID if found, None otherwise."""
+    resp = github_request("GET", f"/users/{username}", token)
+    if resp.status_code == 200:
+        return resp.json().get("id")
+    if resp.status_code == 404:
+        return None
+    logger.warning("Unexpected status %d checking user %s: %s", resp.status_code, username, resp.text)
+    return None
+
+
+def check_membership(token, org, username):
+    """Check if user is an org member. Returns 'member', 'not_member', or 'error'."""
+    resp = github_request("GET", f"/orgs/{org}/members/{username}", token)
+    if resp.status_code == 204:
+        return "member"
+    if resp.status_code == 404:
+        return "not_member"
+    if resp.status_code == 302:
+        # Requester is not an org member — token may lack permissions
+        return "not_member"
+    logger.warning("Unexpected status %d checking membership for %s: %s", resp.status_code, username, resp.text)
+    return "error"
+
+
+def get_pending_invitations(token, org):
+    """Fetch all pending org invitations. Returns set of lowercase usernames."""
+    pending = set()
+    page = 1
+    while True:
+        resp = github_request("GET", f"/orgs/{org}/invitations?per_page=100&page={page}", token)
+        if resp.status_code != 200:
+            logger.warning("Failed to fetch pending invitations (page %d): %d", page, resp.status_code)
+            break
+        data = resp.json()
+        if not data:
+            break
+        for inv in data:
+            login = inv.get("login")
+            if login:
+                pending.add(login.lower())
+            email = inv.get("email")
+            if email:
+                pending.add(email.lower())
+        page += 1
+    return pending
+
+
+def send_invitation(token, org, user_id=None, email=None):
+    """Send an org invitation. Returns True on success."""
+    body = {}
+    if user_id:
+        body["invitee_id"] = user_id
+    elif email:
+        body["email"] = email
+    else:
+        return False
+
+    resp = github_request("POST", f"/orgs/{org}/invitations", token, json_body=body)
+    if resp.status_code == 201:
+        return True
+    logger.error("Failed to invite (user_id=%s, email=%s): %d %s", user_id, email, resp.status_code, resp.text)
+    return False
+
+
+def write_summary(summary_lines):
+    """Write summary to GitHub Actions step summary if available."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a") as f:
+            f.write("\n".join(summary_lines) + "\n")
+
+
+def parse_args():
+    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(
+        description="Sync Microsoft Forms onboarding responses with GitHub org invitations.",
+        epilog=(
+            "Required environment variables:\n"
+            "  EXCEL_DOWNLOAD_URL   Direct download URL for the shared Excel file\n"
+            "  GH_ORG_ADMIN_TOKEN   GitHub PAT with admin:org scope\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview only — no invitations will be sent",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    excel_url = os.environ.get("EXCEL_DOWNLOAD_URL", "")
+    gh_token = os.environ.get("GH_ORG_ADMIN_TOKEN", "")
+
+    if not excel_url:
+        logger.critical("EXCEL_DOWNLOAD_URL environment variable is not set.")
+        sys.exit(1)
+    if not gh_token:
+        logger.critical("GH_ORG_ADMIN_TOKEN environment variable is not set.")
+        sys.exit(1)
+
+    org = GITHUB_ORG
+    dry_run = args.dry_run
+
+    if dry_run:
+        yellow = "\033[33m" if sys.stderr.isatty() else ""
+        reset = "\033[0m" if sys.stderr.isatty() else ""
+        print(f"{yellow}=== DRY RUN MODE — no invitations will be sent ==={reset}", file=sys.stderr)
+
+    # Download and parse Excel
+    filepath = download_excel(excel_url)
+    try:
+        responses = parse_responses(filepath)
+    finally:
+        os.unlink(filepath)
+
+    if not responses:
+        logger.info("No form responses to process.")
+        write_summary(["## Sync Form Invitations", "No form responses to process."])
+        return
+
+    logger.info("Found %d form responses to process.", len(responses))
+
+    # Fetch pending invitations once (avoid per-user API calls)
+    pending_invitations = get_pending_invitations(gh_token, org)
+    logger.info("Found %d pending invitations.", len(pending_invitations))
+
+    # Process each response
+    stats = {"already_member": 0, "already_pending": 0, "invited": 0, "invalid_user": 0, "error": 0, "skipped": 0}
+    results = []
+
+    for email, github_user in responses:
+        # Check if already pending
+        if github_user.lower() in pending_invitations or (email and email.lower() in pending_invitations):
+            logger.info("%-25s — already has pending invitation, skipping.", github_user)
+            stats["already_pending"] += 1
+            results.append((github_user, "already pending"))
+            continue
+
+        # Check org membership
+        membership = check_membership(gh_token, org, github_user)
+        if membership == "member":
+            logger.info("%-25s — already a member.", github_user)
+            stats["already_member"] += 1
+            results.append((github_user, "already member"))
+            continue
+        if membership == "error":
+            stats["error"] += 1
+            results.append((github_user, "error checking membership"))
+            continue
+
+        # Validate GitHub user exists
+        user_id = validate_github_user(gh_token, github_user)
+        if user_id is None and not email:
+            logger.warning("%-25s — GitHub user not found and no email for fallback.", github_user)
+            stats["invalid_user"] += 1
+            results.append((github_user, "user not found, no email"))
+            continue
+
+        # Send invitation
+        if dry_run:
+            method = f"by user_id={user_id}" if user_id else f"by email={email}"
+            logger.info("%-25s — WOULD invite (%s).", github_user, method)
+            stats["invited"] += 1
+            results.append((github_user, f"would invite ({method})"))
+        else:
+            success = send_invitation(gh_token, org, user_id=user_id, email=email if not user_id else None)
+            if success:
+                logger.info("%-25s — invitation sent!", github_user)
+                stats["invited"] += 1
+                results.append((github_user, "invited"))
+            else:
+                stats["error"] += 1
+                results.append((github_user, "invitation failed"))
+
+    # Print summary
+    use_color = sys.stdout.isatty()
+    BOLD = "\033[1m" if use_color else ""
+    DIM = "\033[90m" if use_color else ""
+    GREEN = "\033[32m" if use_color else ""
+    YELLOW = "\033[33m" if use_color else ""
+    RED = "\033[31m" if use_color else ""
+    RESET = "\033[0m" if use_color else ""
+
+    print()
+    print(f"{DIM}{'=' * 55}{RESET}")
+    print(f"  {BOLD}Sync Form Invitations — Summary{RESET}")
+    if dry_run:
+        print(f"  {YELLOW}(DRY RUN — no invitations were sent){RESET}")
+    print(f"{DIM}{'=' * 55}{RESET}")
+    print(f"  Total responses:      {BOLD}{len(responses)}{RESET}")
+    print(f"  Already members:      {DIM}{stats['already_member']}{RESET}")
+    print(f"  Already pending:      {DIM}{stats['already_pending']}{RESET}")
+    print(f"  Invited:              {GREEN}{stats['invited']}{RESET}")
+    print(f"  Invalid/not found:    {YELLOW}{stats['invalid_user']}{RESET}")
+    print(f"  Errors:               {RED}{stats['error']}{RESET}")
+    print(f"{DIM}{'=' * 55}{RESET}")
+    print(f"\n  View members: https://github.com/orgs/{org}/people")
+
+    # GitHub Actions summary
+    summary = [
+        "## Sync Form Invitations",
+        "",
+        f"**Mode:** {'Dry run' if dry_run else 'Live'}",
+        f"**Organization:** {org}",
+        "",
+        "| Metric | Count |",
+        "|--------|-------|",
+        f"| Total responses | {len(responses)} |",
+        f"| Already members | {stats['already_member']} |",
+        f"| Already pending | {stats['already_pending']} |",
+        f"| Invited | {stats['invited']} |",
+        f"| Invalid/not found | {stats['invalid_user']} |",
+        f"| Errors | {stats['error']} |",
+        "",
+        "### Details",
+        "",
+        "| GitHub Username | Status |",
+        "|-----------------|--------|",
+    ]
+    for username, status in results:
+        summary.append(f"| `{username}` | {status} |")
+    summary.append("")
+    summary.append(f"[View organization members](https://github.com/orgs/{org}/people)")
+
+    write_summary(summary)
+
+    if stats["error"] > 0:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
