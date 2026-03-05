@@ -2,8 +2,8 @@ name: Sync Form Invitations
 
 on:
   schedule:
-    # Monday and Friday at 17:00 UTC (EOB CET/CEST)
-    - cron: '0 17 * * 1,5'
+    # Monday and Thursday at 17:00 UTC (EOB CET/CEST)
+    - cron: '0 17 * * 1,4'
   workflow_dispatch:
     inputs:
       dry_run:
