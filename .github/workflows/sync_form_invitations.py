@@ -293,6 +293,7 @@ def main():
         os.unlink(filepath)
 
     # Deduplicate responses by GitHub username (case-insensitive)
+    total_from_spreadsheet = len(responses)
     seen_users = set()
     unique_responses = []
     duplicates_removed = 0
@@ -398,7 +399,10 @@ def main():
     if dry_run:
         print(f"  {YELLOW}(DRY RUN — no invitations were sent){RESET}")
     print(f"{DIM}{'=' * 55}{RESET}")
-    print(f"  Total responses:      {BOLD}{len(responses)}{RESET}")
+    print(f"  Spreadsheet rows:     {BOLD}{total_from_spreadsheet}{RESET}")
+    print(f"  Duplicates removed:   {DIM}{duplicates_removed}{RESET}")
+    print(f"  Unique to process:    {BOLD}{len(responses)}{RESET}")
+    print(f"{DIM}{'-' * 55}{RESET}")
     print(f"  Already members:      {DIM}{stats['already_member']}{RESET}")
     print(f"  Already pending:      {DIM}{stats['already_pending']}{RESET}")
     print(f"  Already in org (422): {DIM}{stats['already_in_org']}{RESET}")
@@ -417,7 +421,9 @@ def main():
         "",
         "| Metric | Count |",
         "|--------|-------|",
-        f"| Total responses | {len(responses)} |",
+        f"| Spreadsheet rows | {total_from_spreadsheet} |",
+        f"| Duplicates removed | {duplicates_removed} |",
+        f"| **Unique to process** | **{len(responses)}** |",
         f"| Already members | {stats['already_member']} |",
         f"| Already pending | {stats['already_pending']} |",
         f"| Already in org (via email) | {stats['already_in_org']} |",
