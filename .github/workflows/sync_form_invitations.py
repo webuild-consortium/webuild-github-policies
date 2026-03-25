@@ -210,20 +210,30 @@ def get_pending_invitations(token, org):
 
 
 def send_invitation(token, org, user_id=None, email=None):
-    """Send an org invitation. Returns True on success."""
+    """Send an org invitation. Returns 'ok', 'already_member', 'already_invited', or 'error'."""
     body = {}
     if user_id:
         body["invitee_id"] = user_id
     elif email:
         body["email"] = email
     else:
-        return False
+        return "error"
 
     resp = github_request("POST", f"/orgs/{org}/invitations", token, json_body=body)
     if resp.status_code == 201:
-        return True
+        return "ok"
+
+    if resp.status_code == 422:
+        resp_text = resp.text.lower()
+        if "already a part of" in resp_text or "already a member" in resp_text:
+            logger.info("User (user_id=%s, email=%s) is already in the org.", user_id, email)
+            return "already_member"
+        if "already been invited" in resp_text:
+            logger.info("User (user_id=%s, email=%s) already has a pending invitation.", user_id, email)
+            return "already_invited"
+
     logger.error("Failed to invite (user_id=%s, email=%s): %d %s", user_id, email, resp.status_code, resp.text)
-    return False
+    return "error"
 
 
 def write_summary(summary_lines):
@@ -282,6 +292,22 @@ def main():
     finally:
         os.unlink(filepath)
 
+    # Deduplicate responses by GitHub username (case-insensitive)
+    seen_users = set()
+    unique_responses = []
+    duplicates_removed = 0
+    for email, github_user in responses:
+        key = github_user.lower()
+        if key in seen_users:
+            duplicates_removed += 1
+            logger.debug("Skipping duplicate response for '%s'.", github_user)
+            continue
+        seen_users.add(key)
+        unique_responses.append((email, github_user))
+    if duplicates_removed:
+        logger.info("Removed %d duplicate response(s) (by GitHub username).", duplicates_removed)
+    responses = unique_responses
+
     if not responses:
         logger.info("No form responses to process.")
         write_summary(["## Sync Form Invitations", "No form responses to process."])
@@ -294,7 +320,7 @@ def main():
     logger.info("Found %d pending invitations.", len(pending_invitations))
 
     # Process each response
-    stats = {"already_member": 0, "already_pending": 0, "invited": 0, "invalid_user": 0, "error": 0, "skipped": 0}
+    stats = {"already_member": 0, "already_pending": 0, "invited": 0, "invalid_user": 0, "error": 0, "skipped": 0, "already_in_org": 0}
     results = []
 
     for email, github_user in responses:
@@ -331,12 +357,28 @@ def main():
             logger.info("%-25s — WOULD invite (%s).", github_user, method)
             stats["invited"] += 1
             results.append((github_user, f"would invite ({method})"))
+            pending_invitations.add(github_user.lower())
+            if email:
+                pending_invitations.add(email.lower())
         else:
-            success = send_invitation(gh_token, org, user_id=user_id, email=email if not user_id else None)
-            if success:
+            result = send_invitation(gh_token, org, user_id=user_id, email=email if not user_id else None)
+            if result == "ok":
                 logger.info("%-25s — invitation sent!", github_user)
                 stats["invited"] += 1
                 results.append((github_user, "invited"))
+                pending_invitations.add(github_user.lower())
+                if email:
+                    pending_invitations.add(email.lower())
+            elif result == "already_member":
+                logger.info("%-25s — already in org (different identity).", github_user)
+                stats["already_in_org"] += 1
+                results.append((github_user, "already in org (different identity)"))
+            elif result == "already_invited":
+                stats["already_pending"] += 1
+                results.append((github_user, "already invited"))
+                pending_invitations.add(github_user.lower())
+                if email:
+                    pending_invitations.add(email.lower())
             else:
                 stats["error"] += 1
                 results.append((github_user, "invitation failed"))
@@ -359,6 +401,7 @@ def main():
     print(f"  Total responses:      {BOLD}{len(responses)}{RESET}")
     print(f"  Already members:      {DIM}{stats['already_member']}{RESET}")
     print(f"  Already pending:      {DIM}{stats['already_pending']}{RESET}")
+    print(f"  Already in org (422): {DIM}{stats['already_in_org']}{RESET}")
     print(f"  Invited:              {GREEN}{stats['invited']}{RESET}")
     print(f"  Invalid/not found:    {YELLOW}{stats['invalid_user']}{RESET}")
     print(f"  Errors:               {RED}{stats['error']}{RESET}")
@@ -377,6 +420,7 @@ def main():
         f"| Total responses | {len(responses)} |",
         f"| Already members | {stats['already_member']} |",
         f"| Already pending | {stats['already_pending']} |",
+        f"| Already in org (via email) | {stats['already_in_org']} |",
         f"| Invited | {stats['invited']} |",
         f"| Invalid/not found | {stats['invalid_user']} |",
         f"| Errors | {stats['error']} |",
