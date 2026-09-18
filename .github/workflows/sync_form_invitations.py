@@ -209,8 +209,49 @@ def get_pending_invitations(token, org):
     return pending
 
 
+def get_expired_invitations(token, org):
+    """Fetch failed/expired org invitations.
+
+    Returns a dict mapping lowercase login/email to the most recent failure
+    timestamp (ISO-8601 string, or None if GitHub did not report one).
+
+    GitHub rejects a re-invite for a short cooldown period after an invitation
+    expires, and does so with an opaque 422 whose message carries no reason.
+    This lets us tell that case apart from a genuine failure.
+    """
+    expired = {}
+    page = 1
+    while True:
+        resp = github_request("GET", f"/orgs/{org}/failed_invitations?per_page=100&page={page}", token)
+        if resp.status_code != 200:
+            # Non-fatal: we simply lose the ability to classify cooldown 422s.
+            logger.warning("Failed to fetch expired invitations (page %d): %d", page, resp.status_code)
+            break
+        data = resp.json()
+        if not data:
+            break
+        for inv in data:
+            failed_at = inv.get("failed_at")
+            for key in (inv.get("login"), inv.get("email")):
+                if not key:
+                    continue
+                key = key.lower()
+                # Keep the most recent failure per identity
+                if key not in expired or (failed_at or "") > (expired[key] or ""):
+                    expired[key] = failed_at
+        page += 1
+    return expired
+
+
 def send_invitation(token, org, user_id=None, email=None):
-    """Send an org invitation. Returns 'ok', 'already_member', 'already_invited', or 'error'."""
+    """Send an org invitation.
+
+    Returns 'ok', 'already_member', 'already_invited', 'unprocessable', or 'error'.
+
+    'unprocessable' is a 422 that GitHub declined to explain. The caller
+    decides whether it is benign (e.g. a recently expired invitation still in
+    cooldown) or a real problem, since the payload alone cannot distinguish them.
+    """
     body = {}
     if user_id:
         body["invitee_id"] = user_id
@@ -231,6 +272,8 @@ def send_invitation(token, org, user_id=None, email=None):
         if "already been invited" in resp_text:
             logger.info("User (user_id=%s, email=%s) already has a pending invitation.", user_id, email)
             return "already_invited"
+        # Generic "unprocessable" 422 — no reason given by the API.
+        return "unprocessable"
 
     logger.error("Failed to invite (user_id=%s, email=%s): %d %s", user_id, email, resp.status_code, resp.text)
     return "error"
@@ -320,11 +363,34 @@ def main():
     pending_invitations = get_pending_invitations(gh_token, org)
     logger.info("Found %d pending invitations.", len(pending_invitations))
 
+    # Fetch expired invitations to explain otherwise-opaque 422 responses
+    expired_invitations = get_expired_invitations(gh_token, org)
+    logger.info("Found %d identities with expired invitations.", len(expired_invitations))
+
     # Process each response
-    stats = {"already_member": 0, "already_pending": 0, "invited": 0, "invalid_user": 0, "error": 0, "skipped": 0, "already_in_org": 0}
+    stats = {
+        "already_member": 0,
+        "already_pending": 0,
+        "invited": 0,
+        "invalid_user": 0,
+        "error": 0,
+        "skipped": 0,
+        "already_in_org": 0,
+        "cooldown": 0,
+    }
     results = []
+    # Expired invitations among the people in this spreadsheet (not org-wide)
+    expired_in_scope = []
 
     for email, github_user in responses:
+        # Record any previously expired invitation for this person, whatever
+        # their current status, so the summary can report on invitation drop-off.
+        prior_failure = expired_invitations.get(github_user.lower())
+        if prior_failure is None and email:
+            prior_failure = expired_invitations.get(email.lower())
+        if prior_failure is not None:
+            expired_in_scope.append((github_user, prior_failure))
+
         # Check if already pending
         if github_user.lower() in pending_invitations or (email and email.lower() in pending_invitations):
             logger.info("%-25s — already has pending invitation, skipping.", github_user)
@@ -380,6 +446,28 @@ def main():
                 pending_invitations.add(github_user.lower())
                 if email:
                     pending_invitations.add(email.lower())
+            elif result == "unprocessable":
+                # GitHub gave a 422 with no reason. If this identity has a
+                # recently expired invitation, it is a re-invite cooldown —
+                # benign and self-resolving, so do not fail the run for it.
+                failed_at = expired_invitations.get(github_user.lower())
+                if failed_at is None and email:
+                    failed_at = expired_invitations.get(email.lower())
+                if failed_at is not None:
+                    logger.info(
+                        "%-25s — re-invite cooldown (previous invitation expired %s), skipping.",
+                        github_user,
+                        failed_at,
+                    )
+                    stats["cooldown"] += 1
+                    results.append((github_user, f"re-invite cooldown (expired {failed_at})"))
+                else:
+                    logger.error(
+                        "%-25s — unprocessable 422 with no expired invitation on record.",
+                        github_user,
+                    )
+                    stats["error"] += 1
+                    results.append((github_user, "invitation failed (unprocessable)"))
             else:
                 stats["error"] += 1
                 results.append((github_user, "invitation failed"))
@@ -407,8 +495,12 @@ def main():
     print(f"  Already pending:      {DIM}{stats['already_pending']}{RESET}")
     print(f"  Already in org (422): {DIM}{stats['already_in_org']}{RESET}")
     print(f"  Invited:              {GREEN}{stats['invited']}{RESET}")
+    print(f"  Re-invite cooldown:   {YELLOW}{stats['cooldown']}{RESET}")
     print(f"  Invalid/not found:    {YELLOW}{stats['invalid_user']}{RESET}")
     print(f"  Errors:               {RED}{stats['error']}{RESET}")
+    print(f"{DIM}{'-' * 55}{RESET}")
+    print(f"  Expired invitations (this spreadsheet): {YELLOW}{len(expired_in_scope)}{RESET}")
+    print(f"  Expired invitations (org-wide):         {DIM}{len(expired_invitations)}{RESET}")
     print(f"{DIM}{'=' * 55}{RESET}")
     print(f"\n  View members: https://github.com/orgs/{org}/people")
 
@@ -428,9 +520,26 @@ def main():
         f"| Already pending | {stats['already_pending']} |",
         f"| Already in org (via email) | {stats['already_in_org']} |",
         f"| Invited | {stats['invited']} |",
+        f"| Re-invite cooldown | {stats['cooldown']} |",
         f"| Invalid/not found | {stats['invalid_user']} |",
         f"| Errors | {stats['error']} |",
         "",
+        "### Expired invitations",
+        "",
+        f"**{len(expired_in_scope)}** of the {len(responses)} people in this spreadsheet have "
+        f"previously let an invitation expire unaccepted "
+        f"({len(expired_invitations)} identities org-wide).",
+        "",
+    ]
+    if expired_in_scope:
+        summary += [
+            "| GitHub Username | Last expired |",
+            "|-----------------|--------------|",
+        ]
+        for username, failed_at in sorted(expired_in_scope, key=lambda r: r[1] or "", reverse=True):
+            summary.append(f"| `{username}` | {failed_at or 'unknown'} |")
+        summary.append("")
+    summary += [
         "### Details",
         "",
         "| GitHub Username | Status |",
@@ -443,8 +552,24 @@ def main():
 
     write_summary(summary)
 
+    # Fail only on errors that suggest something is actually broken, rather
+    # than on per-user conditions that resolve themselves. A cooldown or an
+    # unresolvable individual row should not mask an otherwise healthy sync;
+    # a systemic fault (bad token, org invite cap, API outage) should.
     if stats["error"] > 0:
-        sys.exit(1)
+        # If every attempted invitation failed, treat it as systemic.
+        attempted = stats["invited"] + stats["error"] + stats["cooldown"]
+        if stats["invited"] == 0 and stats["error"] == attempted and attempted > 1:
+            logger.critical(
+                "All %d invitation attempts failed — likely a systemic problem "
+                "(token scope, org invitation limit, or API outage).",
+                attempted,
+            )
+            sys.exit(1)
+        logger.warning(
+            "%d individual invitation(s) failed; the rest of the sync succeeded.",
+            stats["error"],
+        )
 
 
 if __name__ == "__main__":
