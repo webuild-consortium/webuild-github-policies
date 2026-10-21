@@ -248,9 +248,9 @@ def send_invitation(token, org, user_id=None, email=None):
 
     Returns 'ok', 'already_member', 'already_invited', 'unprocessable', or 'error'.
 
-    'unprocessable' is a 422 that GitHub declined to explain. The caller
-    decides whether it is benign (e.g. a recently expired invitation still in
-    cooldown) or a real problem, since the payload alone cannot distinguish them.
+    'unprocessable' is a 422 that GitHub declined to explain. GitHub returns it
+    when inviting by user ID someone whose earlier invitation expired, while an
+    invitation by email for the same person succeeds, so the caller retries by email.
     """
     body = {}
     if user_id:
@@ -429,6 +429,9 @@ def main():
                 pending_invitations.add(email.lower())
         else:
             result = send_invitation(gh_token, org, user_id=user_id, email=email if not user_id else None)
+            if result == "unprocessable" and user_id and email:
+                logger.info("%-25s — invite by user_id rejected, retrying by email.", github_user)
+                result = send_invitation(gh_token, org, email=email)
             if result == "ok":
                 logger.info("%-25s — invitation sent!", github_user)
                 stats["invited"] += 1
@@ -447,20 +450,21 @@ def main():
                 if email:
                     pending_invitations.add(email.lower())
             elif result == "unprocessable":
-                # GitHub gave a 422 with no reason. If this identity has a
-                # recently expired invitation, it is a re-invite cooldown —
-                # benign and self-resolving, so do not fail the run for it.
+                # GitHub gave a 422 with no reason and the email retry (if any
+                # email was available) failed too. If this identity has an
+                # expired invitation on record, flag it for manual follow-up
+                # without failing the run.
                 failed_at = expired_invitations.get(github_user.lower())
                 if failed_at is None and email:
                     failed_at = expired_invitations.get(email.lower())
                 if failed_at is not None:
-                    logger.info(
-                        "%-25s — re-invite cooldown (previous invitation expired %s), skipping.",
+                    logger.warning(
+                        "%-25s — expired invitation (%s), could not re-invite, needs manual follow-up.",
                         github_user,
                         failed_at,
                     )
                     stats["cooldown"] += 1
-                    results.append((github_user, f"re-invite cooldown (expired {failed_at})"))
+                    results.append((github_user, f"expired invitation, could not re-invite (expired {failed_at})"))
                 else:
                     logger.error(
                         "%-25s — unprocessable 422 with no expired invitation on record.",
@@ -495,7 +499,7 @@ def main():
     print(f"  Already pending:      {DIM}{stats['already_pending']}{RESET}")
     print(f"  Already in org (422): {DIM}{stats['already_in_org']}{RESET}")
     print(f"  Invited:              {GREEN}{stats['invited']}{RESET}")
-    print(f"  Re-invite cooldown:   {YELLOW}{stats['cooldown']}{RESET}")
+    print(f"  Expired, not re-invited: {YELLOW}{stats['cooldown']}{RESET}")
     print(f"  Invalid/not found:    {YELLOW}{stats['invalid_user']}{RESET}")
     print(f"  Errors:               {RED}{stats['error']}{RESET}")
     print(f"{DIM}{'-' * 55}{RESET}")
@@ -520,7 +524,7 @@ def main():
         f"| Already pending | {stats['already_pending']} |",
         f"| Already in org (via email) | {stats['already_in_org']} |",
         f"| Invited | {stats['invited']} |",
-        f"| Re-invite cooldown | {stats['cooldown']} |",
+        f"| Expired, not re-invited | {stats['cooldown']} |",
         f"| Invalid/not found | {stats['invalid_user']} |",
         f"| Errors | {stats['error']} |",
         "",
