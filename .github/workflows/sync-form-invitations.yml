@@ -37,7 +37,7 @@ jobs:
 
       - name: Sync form invitations
         env:
-          EXCEL_DOWNLOAD_URL: ${{ vars.EXCEL_DOWNLOAD_URL }}
+          EXCEL_DOWNLOAD_URL: ${{ secrets.EXCEL_DOWNLOAD_URL }}
           GH_ORG_ADMIN_TOKEN: ${{ secrets.GH_ORG_ADMIN_TOKEN }}
         run: |
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
